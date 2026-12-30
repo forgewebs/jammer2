@@ -1,0 +1,396 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>BT Interference Tool</title>
+    <style>
+        :root {
+            --bg: #1a1a2e;
+            --panel: #16213e;
+            --accent: #0f3460;
+            --text: #e94560;
+            --text-light: #ffffff;
+            --success: #4caf50;
+            --warning: #ff9800;
+        }
+
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background-color: var(--bg);
+            color: var(--text-light);
+            margin: 0;
+            padding: 20px;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            min-height: 100vh;
+        }
+
+        .container {
+            width: 100%;
+            max-width: 600px;
+            background-color: var(--panel);
+            border-radius: 12px;
+            padding: 20px;
+            box-shadow: 0 4px 20px rgba(0,0,0,0.5);
+        }
+
+        h1 {
+            text-align: center;
+            color: var(--text);
+            font-size: 1.5rem;
+            margin-bottom: 20px;
+            border-bottom: 2px solid var(--accent);
+            padding-bottom: 10px;
+        }
+
+        .section {
+            margin-bottom: 20px;
+            padding: 15px;
+            background-color: var(--accent);
+            border-radius: 8px;
+        }
+
+        .section h2 {
+            margin-top: 0;
+            font-size: 1.1rem;
+            color: var(--text-light);
+            border-bottom: 1px solid var(--text);
+            padding-bottom: 5px;
+        }
+
+        button {
+            background-color: var(--text);
+            color: white;
+            border: none;
+            padding: 10px 15px;
+            margin: 5px;
+            border-radius: 5px;
+            cursor: pointer;
+            font-weight: bold;
+            transition: background 0.3s;
+        }
+
+        button:hover {
+            background-color: #d83449;
+        }
+
+        button:disabled {
+            background-color: #555;
+            cursor: not-allowed;
+        }
+
+        .btn-secondary {
+            background-color: #34495e;
+        }
+        
+        .btn-success {
+            background-color: var(--success);
+        }
+
+        #log {
+            background-color: #000;
+            color: #0f0;
+            font-family: monospace;
+            height: 150px;
+            overflow-y: scroll;
+            padding: 10px;
+            border-radius: 5px;
+            font-size: 0.8rem;
+            margin-top: 10px;
+        }
+
+        .device-list {
+            max-height: 200px;
+            overflow-y: auto;
+            border: 1px solid var(--accent);
+            border-radius: 5px;
+            margin-top: 10px;
+        }
+
+        .device-item {
+            padding: 10px;
+            border-bottom: 1px solid var(--panel);
+            cursor: pointer;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+
+        .device-item:hover {
+            background-color: var(--panel);
+        }
+
+        .device-item.selected {
+            background-color: var(--text);
+        }
+
+        .status-badge {
+            padding: 2px 8px;
+            border-radius: 12px;
+            font-size: 0.7rem;
+            background-color: #555;
+        }
+
+        .status-badge.connected {
+            background-color: var(--success);
+        }
+
+        .status-badge.scanning {
+            background-color: var(--warning);
+        }
+
+        .controls-grid {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 10px;
+            margin-top: 10px;
+        }
+
+        .control-btn {
+            font-size: 1rem;
+            padding: 15px;
+        }
+
+        .alert {
+            background-color: rgba(255, 152, 0, 0.2);
+            border: 1px solid var(--warning);
+            padding: 10px;
+            border-radius: 5px;
+            margin-bottom: 10px;
+            font-size: 0.9rem;
+        }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <h1>📡 BT Interference Tool</h1>
+    
+    <div class="alert" id="browser-warning" style="display:none;">
+        ⚠️ Seu navegador não suporta Web Bluetooth. Use Chrome ou Edge no Android/PC.
+    </div>
+
+    <div class="section">
+        <h2>1. Scanner & Seleção</h2>
+        <button id="btn-scan" class="btn-secondary">Iniciar Scan (15s)</button>
+        <div class="device-list" id="device-list">
+            <p style="text-align:center; color:#888;">Nenhum dispositivo encontrado.</p>
+        </div>
+    </div>
+
+    <div class="section">
+        <h2>2. Status da Conexão</h2>
+        <div id="connection-status">Desconectado</div>
+        <div id="device-id" style="font-size:0.8rem; color:#888; margin-top:5px;">ID: N/A</div>
+    </div>
+
+    <div class="section">
+        <h2>3. Controles de Interferência (AVRCP)</h2>
+        <div class="controls-grid">
+            <button id="btn-pause" class="control-btn" disabled>⏸️ Pausar</button>
+            <button id="btn-play" class="control-btn" disabled>▶️ Play</button>
+            <button id="btn-vol-down" class="control-btn" disabled>🔉 Vol Down</button>
+            <button id="btn-vol-up" class="control-btn" disabled>🔊 Vol Up</button>
+            <button id="btn-mute" class="control-btn btn-success" disabled>🔇 Mute</button>
+            <button id="btn-disconnect" class="control-btn" disabled>🔌 Desconectar</button>
+        </div>
+    </div>
+
+    <div class="section">
+        <h2>Log de Atividade</h2>
+        <div id="log">Iniciado. Aguardando ações...</div>
+    </div>
+</div>
+
+<script>
+    // --- Utilitários ---
+    const log = (msg, type = 'info') => {
+        const logDiv = document.getElementById('log');
+        const time = new Date().toLocaleTimeString();
+        const entry = `<div style="color: ${type === 'error' ? 'red' : type === 'success' ? 'green' : 'white'}">[${time}] ${msg}</div>`;
+        logDiv.innerHTML += entry;
+        logDiv.scrollTop = logDiv.scrollHeight;
+    };
+
+    // --- Estado Global ---
+    let gattServer = null;
+    let avrcpService = null;
+    let isScanning = false;
+    let selectedDevice = null;
+
+    // --- Verificação de Suporte ---
+    if (!navigator.bluetooth) {
+        document.getElementById('browser-warning').style.display = 'block';
+        log('Web Bluetooth não suportado neste navegador.', 'error');
+    }
+
+    // --- Função de Scan ---
+    document.getElementById('btn-scan').addEventListener('click', async () => {
+        if (isScanning) return;
+        isScanning = true;
+        document.getElementById('btn-scan').disabled = true;
+        log('Iniciando scan... Selecione um dispositivo.');
+        
+        try {
+            // A Web Bluetooth pede que o usuário selecione o dispositivo manualmente (UI nativa)
+            // Não podemos listar todos automaticamente sem interação do usuário por segurança.
+            // Esta é a melhor abordagem para um app offline.
+            selectedDevice = await navigator.bluetooth.requestDevice({
+                acceptAllDevices: true,
+                optionalServices: [
+                    'audio_output',
+                    'audio_input',
+                    'generic_access',
+                    'battery_service',
+                    // UUIDs comuns para AVRCP e Controle de Mídia
+                    '0000110e-0000-1000-8000-00805f9b34fb', // AVRCP
+                    '0000110c-0000-1000-8000-00805f9b34fb', // AVRCP Control
+                    '0000110e-0000-1000-8000-00805f9b34fb'
+                ]
+            });
+
+            log(`Dispositivo selecionado: ${selectedDevice.name || 'Sem Nome'}`, 'success');
+            
+            // Conectar automaticamente após seleção
+            await connectToDevice(selectedDevice);
+            
+        } catch (err) {
+            log(`Erro no scan/seleção: ${err.message}`, 'error');
+        } finally {
+            isScanning = false;
+            document.getElementById('btn-scan').disabled = false;
+        }
+    });
+
+    // --- Função de Conexão ---
+    async function connectToDevice(device) {
+        log('Conectando ao dispositivo...');
+        try {
+            gattServer = await device.gatt.connect();
+            document.getElementById('connection-status').textContent = 'Conectado';
+            document.getElementById('device-id').textContent = `ID: ${device.id}`;
+            
+            // Habilitar controles
+            enableControls(true);
+            
+            // Tentar encontrar o serviço AVRCP
+            await findAVRCPService();
+            
+            log('Conexão estabelecida com sucesso!', 'success');
+        } catch (err) {
+            log(`Falha na conexão: ${err.message}`, 'error');
+            enableControls(false);
+        }
+    }
+
+    // --- Encontrar Serviço AVRCP ---
+    async function findAVRCPService() {
+        try {
+            const services = await gattServer.getPrimaryServices();
+            log(`Serviços disponíveis: ${services.length}`);
+            
+            // Procurar por AVRCP (UUID comum)
+            for (let service of services) {
+                if (service.uuid.includes('0000110e') || service.uuid.includes('audio')) {
+                    avrcpService = service;
+                    log(`Serviço de áudio/AVRCP encontrado: ${service.uuid}`, 'success');
+                    
+                    // Listar características
+                    const chars = await service.getCharacteristics();
+                    chars.forEach(char => {
+                        log(`  Característica: ${char.uuid} (Propriedades: ${char.properties.join(', ')})`);
+                    });
+                    
+                    break;
+                }
+            }
+
+            if (!avrcpService) {
+                log('Nenhum serviço AVRCP padrão encontrado. Tente usar os controles básicos.', 'warning');
+            }
+        } catch (err) {
+            log(`Erro ao listar serviços: ${err.message}`, 'error');
+        }
+    }
+
+    // --- Enviar Comandos AVRCP ---
+    // Os comandos AVRCP são geralmente enviados via características de "write" no serviço AVRCP.
+    // Os bytes de comando padrão:
+    // 0x44: Pausa
+    // 0x45: Play
+    // 0x41: Volume Up
+    // 0x42: Volume Down
+    // 0x03: Mute (varia)
+    
+    async function sendAVRCPCommand(commandName, byteValue) {
+        if (!avrcpService) {
+            log('Serviço AVRCP não encontrado. Use o botão de desconectar/reconectar.', 'error');
+            return;
+        }
+
+        log(`Enviando comando: ${commandName} (0x${byteValue.toString(16)})`);
+        
+        try {
+            // Encontrar a característica de escrita (geralmente a primeira que aceita 'write' ou 'write-without-response')
+            const chars = await avrcpService.getCharacteristics();
+            let writeChar = null;
+            
+            for (let char of chars) {
+                if (char.properties.write || char.properties.writeWithoutResponse) {
+                    writeChar = char;
+                    break;
+                }
+            }
+
+            if (writeChar) {
+                const commandBuffer = new Uint8Array([byteValue]);
+                await writeChar.writeValue(commandBuffer);
+                log(`Comando ${commandName} enviado com sucesso!`, 'success');
+            } else {
+                log('Nenhuma característica de escrita encontrada no serviço AVRCP.', 'error');
+            }
+        } catch (err) {
+            log(`Erro ao enviar comando: ${err.message}`, 'error');
+        }
+    }
+
+    // --- Eventos dos Botões ---
+    document.getElementById('btn-pause').addEventListener('click', () => sendAVRCPCommand('Pausa', 0x44));
+    document.getElementById('btn-play').addEventListener('click', () => sendAVRCPCommand('Play', 0x45));
+    document.getElementById('btn-vol-down').addEventListener('click', () => sendAVRCPCommand('Vol Down', 0x42));
+    document.getElementById('btn-vol-up').addEventListener('click', () => sendAVRCPCommand('Vol Up', 0x41));
+    document.getElementById('btn-mute').addEventListener('click', () => sendAVRCPCommand('Mute', 0x03));
+
+    document.getElementById('btn-disconnect').addEventListener('click', async () => {
+        if (gattServer) {
+            log('Desconectando...');
+            gattServer.disconnect();
+            enableControls(false);
+            document.getElementById('connection-status').textContent = 'Desconectado';
+            document.getElementById('device-id').textContent = 'ID: N/A';
+            log('Desconectado.', 'success');
+        }
+    });
+
+    // --- Utilitário de UI ---
+    function enableControls(enabled) {
+        const buttons = ['btn-pause', 'btn-play', 'btn-vol-down', 'btn-vol-up', 'btn-mute', 'btn-disconnect'];
+        buttons.forEach(id => {
+            document.getElementById(id).disabled = !enabled;
+        });
+    }
+
+    // --- Auto-Disconnect em caso de erro de conexão ---
+    if (selectedDevice) {
+        selectedDevice.addEventListener('gattserverdisconnected', (event) => {
+            log('Servidor GATT desconectado.', 'warning');
+            enableControls(false);
+            document.getElementById('connection-status').textContent = 'Desconectado';
+        });
+    }
+</script>
+
+</body>
+</html>
