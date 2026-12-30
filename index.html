@@ -233,28 +233,37 @@ document.getElementById('btn-scan').addEventListener('click', async () => {
     isScanning = true;
     document.getElementById('btn-scan').disabled = true;
     log('Iniciando scan... Selecione um dispositivo.');
+    log('Dica: Se o fone não aparecer, ele pode não estar em modo de descoberta/multipoint.', 'warning');
     
     try {
         // acceptAllDevices: true é crucial
-        // filters: Podemos usar filters para priorizar dispositivos com nome, mas é opcional
+        // Vamos adicionar mais UUIDs de serviços comuns em fones de ouvido
         selectedDevice = await navigator.bluetooth.requestDevice({
             acceptAllDevices: true,
             optionalServices: [
+                // Serviços Padrão
                 '00001800-0000-1000-8000-00805f9b34fb', // Generic Access
                 '0000180f-0000-1000-8000-00805f9b34fb', // Battery Service
+                '0000180a-0000-1000-8000-00805f9b34fb', // Device Information
+                // Serviços de Áudio/Controle
                 '0000110e-0000-1000-8000-00805f9b34fb', // AVRCP
                 '0000110c-0000-1000-8000-00805f9b34fb', // AVRCP Control
                 '0000110b-0000-1000-8000-00805f9b34fb', // AVCTP
                 '0000110a-0000-1000-8000-00805f9b34fb', // A2DP
-                '00001104-0000-1000-8000-00805f9b34fb'  // HFP
+                '00001104-0000-1000-8000-00805f9b34fb', // HFP
+                '0000110e-0000-1000-8000-00805f9b34fb', // AVRCP Target
+                // Serviços Proprietários Comuns (Sony, JBL, Bose)
+                '0000ff00-0000-1000-8000-00805f9b34fb', // Sony Proprietary
+                '0000ff01-0000-1000-8000-00805f9b34fb', // JBL Proprietary
+                '0000ff02-0000-1000-8000-00805f9b34fb', // Bose Proprietary
+                '0000ff03-0000-1000-8000-00805f9b34fb', // Generic Proprietary
+                '0000ff04-0000-1000-8000-00805f9b34fb'  // Generic Proprietary
             ]
         });
 
-        // Tentar obter o nome. Se for vazio, usamos o ID.
         deviceName = selectedDevice.name || selectedDevice.id;
         log(`Dispositivo selecionado: ${deviceName} (ID: ${selectedDevice.id})`, 'success');
         
-        // Conectar automaticamente após seleção
         await connectToDevice(selectedDevice);
         
     } catch (err) {
@@ -273,7 +282,6 @@ document.getElementById('btn-scan').addEventListener('click', async () => {
 async function connectToDevice(device) {
     log('Conectando ao dispositivo...');
     
-    // Verificar se já está conectado
     if (device.gatt.connected) {
         log('Dispositivo já está conectado.', 'success');
         gattServer = device.gatt;
@@ -284,40 +292,29 @@ async function connectToDevice(device) {
         return;
     }
 
-    // Tentar conectar com retry
     let attempts = 0;
     const maxAttempts = 3;
     
     while (attempts < maxAttempts) {
         try {
             log(`Tentativa de conexão ${attempts + 1}/${maxAttempts}...`);
-            gattServer = await device.gatt.connect({
-                // A opção 'direct' força a conexão direta, sem usar o cache
-                direct: true 
-            });
+            // 'direct: true' força a conexão direta
+            gattServer = await device.gatt.connect({ direct: true });
             
             document.getElementById('connection-status').textContent = 'Conectado';
             document.getElementById('device-id').textContent = `Nome: ${deviceName}`;
-            
-            // Habilitar controles
             enableControls(true);
-            
-            // Tentar encontrar o serviço AVRCP
             await findAVRCPService();
-            
             log('Conexão estabelecida com sucesso!', 'success');
-            return; // Sucesso, sair da função
+            return;
             
         } catch (err) {
             log(`Falha na conexão (Tentativa ${attempts + 1}): ${err.message}`, 'error');
             attempts++;
-            
-            // Se for a última tentativa, exibir mensagem final
             if (attempts === maxAttempts) {
-                log('Conexão falhou após 3 tentativas. Verifique se o dispositivo está pareado e desconectado de outros apps.', 'error');
+                log('Conexão falhou. O dispositivo pode não estar em modo de descoberta.', 'error');
                 enableControls(false);
             } else {
-                // Aguardar 2 segundos antes de tentar novamente
                 await new Promise(resolve => setTimeout(resolve, 2000));
             }
         }
@@ -330,40 +327,37 @@ async function findAVRCPService() {
         const services = await gattServer.getPrimaryServices();
         log(`Serviços primários encontrados: ${services.length}`);
         
-        // Listar todos os serviços para debug
         services.forEach(svc => {
             log(`  - Serviço: ${svc.uuid}`);
         });
 
-        // Procurar por AVRCP (UUID comum)
         let targetService = null;
         
         for (let service of services) {
-            // Verificar se é um serviço de controle de mídia
+            // Procurar por serviços de controle ou proprietários
             if (service.uuid.includes('0000110e') || 
                 service.uuid.includes('0000110c') || 
                 service.uuid.includes('0000110b') ||
-                service.uuid.toLowerCase().includes('avrcp')) {
+                service.uuid.toLowerCase().includes('avrcp') ||
+                service.uuid.startsWith('0000ff')) { // Proprietários
                 
                 targetService = service;
-                log(`Serviço de controle de mídia encontrado: ${service.uuid}`, 'success');
+                log(`Serviço potencial encontrado: ${service.uuid}`, 'success');
                 
-                // Listar características desse serviço específico
                 const chars = await service.getCharacteristics();
-                log(`  Características em ${service.uuid}: ${chars.length}`);
+                log(`  Características: ${chars.length}`);
                 chars.forEach(char => {
                     log(`    - Char: ${char.uuid} (Props: ${char.properties.join(', ')})`);
                 });
-                
                 break;
             }
         }
 
         if (targetService) {
             avrcpService = targetService;
-            log('Serviço alvo definido para controle.', 'success');
+            log('Serviço alvo definido.', 'success');
         } else {
-            log('Nenhum serviço AVRCP/Controle padrão encontrado. Você ainda pode tentar os botões, mas pode não funcionar.', 'warning');
+            log('Nenhum serviço de controle encontrado.', 'warning');
             avrcpService = null; 
         }
     } catch (err) {
@@ -374,7 +368,7 @@ async function findAVRCPService() {
 // --- Enviar Comandos AVRCP ---
 async function sendAVRCPCommand(commandName, byteValue) {
     if (!avrcpService) {
-        log('Serviço de controle não encontrado. Reconecte ao dispositivo.', 'error');
+        log('Serviço de controle não encontrado.', 'error');
         return;
     }
 
@@ -393,16 +387,14 @@ async function sendAVRCPCommand(commandName, byteValue) {
 
         if (writeChar) {
             const commandBuffer = new Uint8Array([byteValue]);
-            
             if (writeChar.properties.writeWithoutResponse) {
                 await writeChar.writeValueWithoutResponse(commandBuffer);
             } else {
                 await writeChar.writeValue(commandBuffer);
             }
-            
             log(`Comando ${commandName} enviado!`, 'success');
         } else {
-            log('Nenhuma característica de escrita encontrada no serviço de controle.', 'error');
+            log('Nenhuma característica de escrita encontrada.', 'error');
         }
     } catch (err) {
         log(`Erro ao enviar comando: ${err.message}`, 'error');
@@ -435,7 +427,7 @@ function enableControls(enabled) {
     });
 }
 
-// --- Auto-Disconnect em caso de erro de conexão ---
+// --- Auto-Disconnect ---
 if (selectedDevice) {
     selectedDevice.addEventListener('gattserverdisconnected', (event) => {
         log('Servidor GATT desconectado.', 'warning');
