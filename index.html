@@ -205,191 +205,232 @@
 </div>
 
 <script>
-    // --- Utilitários ---
-    const log = (msg, type = 'info') => {
-        const logDiv = document.getElementById('log');
-        const time = new Date().toLocaleTimeString();
-        const entry = `<div style="color: ${type === 'error' ? 'red' : type === 'success' ? 'green' : 'white'}">[${time}] ${msg}</div>`;
-        logDiv.innerHTML += entry;
-        logDiv.scrollTop = logDiv.scrollHeight;
-    };
+   // --- Utilitários ---
+const log = (msg, type = 'info') => {
+    const logDiv = document.getElementById('log');
+    const time = new Date().toLocaleTimeString();
+    const entry = `<div style="color: ${type === 'error' ? 'red' : type === 'success' ? 'green' : 'white'}">[${time}] ${msg}</div>`;
+    logDiv.innerHTML += entry;
+    logDiv.scrollTop = logDiv.scrollHeight;
+};
 
-    // --- Estado Global ---
-    let gattServer = null;
-    let avrcpService = null;
-    let isScanning = false;
-    let selectedDevice = null;
+// --- Estado Global ---
+let gattServer = null;
+let avrcpService = null;
+let isScanning = false;
+let selectedDevice = null;
 
-    // --- Verificação de Suporte ---
-    if (!navigator.bluetooth) {
-        document.getElementById('browser-warning').style.display = 'block';
-        log('Web Bluetooth não suportado neste navegador.', 'error');
-    }
+// --- Verificação de Suporte ---
+if (!navigator.bluetooth) {
+    document.getElementById('browser-warning').style.display = 'block';
+    log('Web Bluetooth não suportado neste navegador.', 'error');
+}
 
-    // --- Função de Scan ---
-    document.getElementById('btn-scan').addEventListener('click', async () => {
-        if (isScanning) return;
-        isScanning = true;
-        document.getElementById('btn-scan').disabled = true;
-        log('Iniciando scan... Selecione um dispositivo.');
-        
-        try {
-            // A Web Bluetooth pede que o usuário selecione o dispositivo manualmente (UI nativa)
-            // Não podemos listar todos automaticamente sem interação do usuário por segurança.
-            // Esta é a melhor abordagem para um app offline.
-            selectedDevice = await navigator.bluetooth.requestDevice({
-                acceptAllDevices: true,
-                optionalServices: [
-                    'audio_output',
-                    'audio_input',
-                    'generic_access',
-                    'battery_service',
-                    // UUIDs comuns para AVRCP e Controle de Mídia
-                    '0000110e-0000-1000-8000-00805f9b34fb', // AVRCP
-                    '0000110c-0000-1000-8000-00805f9b34fb', // AVRCP Control
-                    '0000110e-0000-1000-8000-00805f9b34fb'
-                ]
-            });
-
-            log(`Dispositivo selecionado: ${selectedDevice.name || 'Sem Nome'}`, 'success');
-            
-            // Conectar automaticamente após seleção
-            await connectToDevice(selectedDevice);
-            
-        } catch (err) {
-            log(`Erro no scan/seleção: ${err.message}`, 'error');
-        } finally {
-            isScanning = false;
-            document.getElementById('btn-scan').disabled = false;
-        }
-    });
-
-    // --- Função de Conexão ---
-    async function connectToDevice(device) {
-        log('Conectando ao dispositivo...');
-        try {
-            gattServer = await device.gatt.connect();
-            document.getElementById('connection-status').textContent = 'Conectado';
-            document.getElementById('device-id').textContent = `ID: ${device.id}`;
-            
-            // Habilitar controles
-            enableControls(true);
-            
-            // Tentar encontrar o serviço AVRCP
-            await findAVRCPService();
-            
-            log('Conexão estabelecida com sucesso!', 'success');
-        } catch (err) {
-            log(`Falha na conexão: ${err.message}`, 'error');
-            enableControls(false);
-        }
-    }
-
-    // --- Encontrar Serviço AVRCP ---
-    async function findAVRCPService() {
-        try {
-            const services = await gattServer.getPrimaryServices();
-            log(`Serviços disponíveis: ${services.length}`);
-            
-            // Procurar por AVRCP (UUID comum)
-            for (let service of services) {
-                if (service.uuid.includes('0000110e') || service.uuid.includes('audio')) {
-                    avrcpService = service;
-                    log(`Serviço de áudio/AVRCP encontrado: ${service.uuid}`, 'success');
-                    
-                    // Listar características
-                    const chars = await service.getCharacteristics();
-                    chars.forEach(char => {
-                        log(`  Característica: ${char.uuid} (Propriedades: ${char.properties.join(', ')})`);
-                    });
-                    
-                    break;
-                }
-            }
-
-            if (!avrcpService) {
-                log('Nenhum serviço AVRCP padrão encontrado. Tente usar os controles básicos.', 'warning');
-            }
-        } catch (err) {
-            log(`Erro ao listar serviços: ${err.message}`, 'error');
-        }
-    }
-
-    // --- Enviar Comandos AVRCP ---
-    // Os comandos AVRCP são geralmente enviados via características de "write" no serviço AVRCP.
-    // Os bytes de comando padrão:
-    // 0x44: Pausa
-    // 0x45: Play
-    // 0x41: Volume Up
-    // 0x42: Volume Down
-    // 0x03: Mute (varia)
+// --- Função de Scan ---
+document.getElementById('btn-scan').addEventListener('click', async () => {
+    if (isScanning) return;
+    isScanning = true;
+    document.getElementById('btn-scan').disabled = true;
+    log('Iniciando scan... Selecione um dispositivo.');
     
-    async function sendAVRCPCommand(commandName, byteValue) {
-        if (!avrcpService) {
-            log('Serviço AVRCP não encontrado. Use o botão de desconectar/reconectar.', 'error');
-            return;
-        }
+    try {
+        // acceptAllDevices: true é crucial para permitir selecionar fones de ouvido
+        // que podem não expor serviços "padrão" visíveis para o filtro.
+        selectedDevice = await navigator.bluetooth.requestDevice({
+            acceptAllDevices: true,
+            // optionalServices: Lista de UUIDs que, se presentes, dão prioridade no sorting
+            // Mas não bloqueiam a seleção de outros dispositivos.
+            optionalServices: [
+                '00001800-0000-1000-8000-00805f9b34fb', // Generic Access (Quase sempre presente)
+                '0000180f-0000-1000-8000-00805f9b34fb', // Battery Service
+                '0000110e-0000-1000-8000-00805f9b34fb', // AVRCP (Audio/Video Remote Control Profile)
+                '0000110c-0000-1000-8000-00805f9b34fb', // AVRCP Control
+                '0000110b-0000-1000-8000-00805f9b34fb', // AVCTP (Audio/Video Control Transport Protocol)
+                '0000110a-0000-1000-8000-00805f9b34fb', // A2DP (Advanced Audio Distribution Profile)
+                '00001104-0000-1000-8000-00805f9b34fb'  // Hands-Free Profile (HFP)
+            ]
+        });
 
-        log(`Enviando comando: ${commandName} (0x${byteValue.toString(16)})`);
+        log(`Dispositivo selecionado: ${selectedDevice.name || 'Sem Nome'}`, 'success');
         
-        try {
-            // Encontrar a característica de escrita (geralmente a primeira que aceita 'write' ou 'write-without-response')
-            const chars = await avrcpService.getCharacteristics();
-            let writeChar = null;
+        // Conectar automaticamente após seleção
+        await connectToDevice(selectedDevice);
+        
+    } catch (err) {
+        // Se o usuário cancelar a seleção, err.message será "The user aborted a request."
+        if (err.name !== 'AbortError') {
+            log(`Erro no scan/seleção: ${err.message}`, 'error');
+        } else {
+            log('Scan cancelado pelo usuário.', 'info');
+        }
+    } finally {
+        isScanning = false;
+        document.getElementById('btn-scan').disabled = false;
+    }
+});
+
+// --- Função de Conexão ---
+async function connectToDevice(device) {
+    log('Conectando ao dispositivo...');
+    try {
+        gattServer = await device.gatt.connect();
+        document.getElementById('connection-status').textContent = 'Conectado';
+        document.getElementById('device-id').textContent = `ID: ${device.id}`;
+        
+        // Habilitar controles
+        enableControls(true);
+        
+        // Tentar encontrar o serviço AVRCP
+        await findAVRCPService();
+        
+        log('Conexão estabelecida com sucesso!', 'success');
+    } catch (err) {
+        log(`Falha na conexão: ${err.message}`, 'error');
+        enableControls(false);
+    }
+}
+
+// --- Encontrar Serviço AVRCP ---
+async function findAVRCPService() {
+    try {
+        const services = await gattServer.getPrimaryServices();
+        log(`Serviços primários encontrados: ${services.length}`);
+        
+        // Listar todos os serviços para debug
+        services.forEach(svc => {
+            log(`  - Serviço: ${svc.uuid}`);
+        });
+
+        // Procurar por AVRCP (UUID comum)
+        // O UUID 0000110e-0000-1000-8000-00805f9b34fb é o AVRCP Target
+        // O UUID 0000110c-0000-1000-8000-00805f9b34fb é o AVRCP Controller
+        let targetService = null;
+        
+        for (let service of services) {
+            // Verificar se é um serviço de controle de mídia
+            if (service.uuid.includes('0000110e') || 
+                service.uuid.includes('0000110c') || 
+                service.uuid.includes('0000110b') ||
+                service.uuid.toLowerCase().includes('avrcp')) {
+                
+                targetService = service;
+                log(`Serviço de controle de mídia encontrado: ${service.uuid}`, 'success');
+                
+                // Listar características desse serviço específico
+                const chars = await service.getCharacteristics();
+                log(`  Características em ${service.uuid}: ${chars.length}`);
+                chars.forEach(char => {
+                    log(`    - Char: ${char.uuid} (Props: ${char.properties.join(', ')})`);
+                });
+                
+                break;
+            }
+        }
+
+        if (targetService) {
+            avrcpService = targetService;
+            log('Serviço alvo definido para controle.', 'success');
+        } else {
+            log('Nenhum serviço AVRCP/Controle padrão encontrado. Você ainda pode tentar os botões, mas pode não funcionar.', 'warning');
+            // Mesmo sem encontrar, tentamos manter a referência nula e os botões vão dar erro amigável
+            avrcpService = null; 
+        }
+    } catch (err) {
+        log(`Erro ao listar serviços: ${err.message}`, 'error');
+    }
+}
+
+// --- Enviar Comandos AVRCP ---
+// Comandos AVRCP padrão (Vendor Specific ou Standard)
+// 0x44: Pausa
+// 0x45: Play
+// 0x41: Volume Up
+// 0x42: Volume Down
+// 0x03: Mute (Variável, às vezes é 0x43 ou 0x03)
+// 0x46: Next Track
+// 0x47: Previous Track
+
+async function sendAVRCPCommand(commandName, byteValue) {
+    if (!avrcpService) {
+        log('Serviço de controle não encontrado. Reconecte ao dispositivo.', 'error');
+        return;
+    }
+
+    log(`Enviando comando: ${commandName} (0x${byteValue.toString(16)})`);
+    
+    try {
+        // Encontrar a característica de escrita
+        const chars = await avrcpService.getCharacteristics();
+        let writeChar = null;
+        
+        for (let char of chars) {
+            // Procurar por característica que aceita escrita
+            if (char.properties.write || char.properties.writeWithoutResponse) {
+                writeChar = char;
+                break;
+            }
+        }
+
+        if (writeChar) {
+            // Alguns dispositivos exigem um cabeçalho ou o comando puro
+            // Vamos tentar o comando puro primeiro
+            const commandBuffer = new Uint8Array([byteValue]);
             
-            for (let char of chars) {
-                if (char.properties.write || char.properties.writeWithoutResponse) {
-                    writeChar = char;
-                    break;
-                }
-            }
-
-            if (writeChar) {
-                const commandBuffer = new Uint8Array([byteValue]);
-                await writeChar.writeValue(commandBuffer);
-                log(`Comando ${commandName} enviado com sucesso!`, 'success');
+            // writeValueWithoutResponse é mais rápido e não bloqueia
+            if (writeChar.properties.writeWithoutResponse) {
+                await writeChar.writeValueWithoutResponse(commandBuffer);
             } else {
-                log('Nenhuma característica de escrita encontrada no serviço AVRCP.', 'error');
+                await writeChar.writeValue(commandBuffer);
             }
-        } catch (err) {
-            log(`Erro ao enviar comando: ${err.message}`, 'error');
+            
+            log(`Comando ${commandName} enviado!`, 'success');
+        } else {
+            log('Nenhuma característica de escrita encontrada no serviço de controle.', 'error');
         }
+    } catch (err) {
+        log(`Erro ao enviar comando: ${err.message}`, 'error');
     }
+}
 
-    // --- Eventos dos Botões ---
-    document.getElementById('btn-pause').addEventListener('click', () => sendAVRCPCommand('Pausa', 0x44));
-    document.getElementById('btn-play').addEventListener('click', () => sendAVRCPCommand('Play', 0x45));
-    document.getElementById('btn-vol-down').addEventListener('click', () => sendAVRCPCommand('Vol Down', 0x42));
-    document.getElementById('btn-vol-up').addEventListener('click', () => sendAVRCPCommand('Vol Up', 0x41));
-    document.getElementById('btn-mute').addEventListener('click', () => sendAVRCPCommand('Mute', 0x03));
+// --- Eventos dos Botões ---
+document.getElementById('btn-pause').addEventListener('click', () => sendAVRCPCommand('Pausa', 0x44));
+document.getElementById('btn-play').addEventListener('click', () => sendAVRCPCommand('Play', 0x45));
+document.getElementById('btn-vol-down').addEventListener('click', () => sendAVRCPCommand('Vol Down', 0x42));
+document.getElementById('btn-vol-up').addEventListener('click', () => sendAVRCPCommand('Vol Up', 0x41));
+document.getElementById('btn-mute').addEventListener('click', () => sendAVRCPCommand('Mute', 0x03));
 
-    document.getElementById('btn-disconnect').addEventListener('click', async () => {
-        if (gattServer) {
-            log('Desconectando...');
-            gattServer.disconnect();
-            enableControls(false);
-            document.getElementById('connection-status').textContent = 'Desconectado';
-            document.getElementById('device-id').textContent = 'ID: N/A';
-            log('Desconectado.', 'success');
-        }
+document.getElementById('btn-disconnect').addEventListener('click', async () => {
+    if (gattServer) {
+        log('Desconectando...');
+        gattServer.disconnect();
+        enableControls(false);
+        document.getElementById('connection-status').textContent = 'Desconectado';
+        document.getElementById('device-id').textContent = 'ID: N/A';
+        log('Desconectado.', 'success');
+    }
+});
+
+// --- Utilitário de UI ---
+function enableControls(enabled) {
+    const buttons = ['btn-pause', 'btn-play', 'btn-vol-down', 'btn-vol-up', 'btn-mute', 'btn-disconnect'];
+    buttons.forEach(id => {
+        document.getElementById(id).disabled = !enabled;
     });
+}
 
-    // --- Utilitário de UI ---
-    function enableControls(enabled) {
-        const buttons = ['btn-pause', 'btn-play', 'btn-vol-down', 'btn-vol-up', 'btn-mute', 'btn-disconnect'];
-        buttons.forEach(id => {
-            document.getElementById(id).disabled = !enabled;
-        });
-    }
-
-    // --- Auto-Disconnect em caso de erro de conexão ---
-    if (selectedDevice) {
-        selectedDevice.addEventListener('gattserverdisconnected', (event) => {
-            log('Servidor GATT desconectado.', 'warning');
-            enableControls(false);
-            document.getElementById('connection-status').textContent = 'Desconectado';
-        });
-    }
+// --- Auto-Disconnect em caso de erro de conexão ---
+// Precisamos adicionar o listener ao dispositivo selecionado
+// Como o device é selecionado dinamicamente, adicionamos aqui
+const originalConnectToDevice = connectToDevice;
+connectToDevice = async function(device) {
+    device.addEventListener('gattserverdisconnected', (event) => {
+        log('Servidor GATT desconectado.', 'warning');
+        enableControls(false);
+        document.getElementById('connection-status').textContent = 'Desconectado';
+        document.getElementById('device-id').textContent = 'ID: N/A';
+    });
+    return originalConnectToDevice(device);
+};
 </script>
 
 </body>
