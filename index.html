@@ -219,6 +219,7 @@ let gattServer = null;
 let avrcpService = null;
 let isScanning = false;
 let selectedDevice = null;
+let deviceName = 'Desconhecido';
 
 // --- Verificação de Suporte ---
 if (!navigator.bluetooth) {
@@ -234,30 +235,29 @@ document.getElementById('btn-scan').addEventListener('click', async () => {
     log('Iniciando scan... Selecione um dispositivo.');
     
     try {
-        // acceptAllDevices: true é crucial para permitir selecionar fones de ouvido
-        // que podem não expor serviços "padrão" visíveis para o filtro.
+        // acceptAllDevices: true é crucial
+        // filters: Podemos usar filters para priorizar dispositivos com nome, mas é opcional
         selectedDevice = await navigator.bluetooth.requestDevice({
             acceptAllDevices: true,
-            // optionalServices: Lista de UUIDs que, se presentes, dão prioridade no sorting
-            // Mas não bloqueiam a seleção de outros dispositivos.
             optionalServices: [
-                '00001800-0000-1000-8000-00805f9b34fb', // Generic Access (Quase sempre presente)
+                '00001800-0000-1000-8000-00805f9b34fb', // Generic Access
                 '0000180f-0000-1000-8000-00805f9b34fb', // Battery Service
-                '0000110e-0000-1000-8000-00805f9b34fb', // AVRCP (Audio/Video Remote Control Profile)
+                '0000110e-0000-1000-8000-00805f9b34fb', // AVRCP
                 '0000110c-0000-1000-8000-00805f9b34fb', // AVRCP Control
-                '0000110b-0000-1000-8000-00805f9b34fb', // AVCTP (Audio/Video Control Transport Protocol)
-                '0000110a-0000-1000-8000-00805f9b34fb', // A2DP (Advanced Audio Distribution Profile)
-                '00001104-0000-1000-8000-00805f9b34fb'  // Hands-Free Profile (HFP)
+                '0000110b-0000-1000-8000-00805f9b34fb', // AVCTP
+                '0000110a-0000-1000-8000-00805f9b34fb', // A2DP
+                '00001104-0000-1000-8000-00805f9b34fb'  // HFP
             ]
         });
 
-        log(`Dispositivo selecionado: ${selectedDevice.name || 'Sem Nome'}`, 'success');
+        // Tentar obter o nome. Se for vazio, usamos o ID.
+        deviceName = selectedDevice.name || selectedDevice.id;
+        log(`Dispositivo selecionado: ${deviceName} (ID: ${selectedDevice.id})`, 'success');
         
         // Conectar automaticamente após seleção
         await connectToDevice(selectedDevice);
         
     } catch (err) {
-        // Se o usuário cancelar a seleção, err.message será "The user aborted a request."
         if (err.name !== 'AbortError') {
             log(`Erro no scan/seleção: ${err.message}`, 'error');
         } else {
@@ -269,24 +269,58 @@ document.getElementById('btn-scan').addEventListener('click', async () => {
     }
 });
 
-// --- Função de Conexão ---
+// --- Função de Conexão Robusta ---
 async function connectToDevice(device) {
     log('Conectando ao dispositivo...');
-    try {
-        gattServer = await device.gatt.connect();
-        document.getElementById('connection-status').textContent = 'Conectado';
-        document.getElementById('device-id').textContent = `ID: ${device.id}`;
-        
-        // Habilitar controles
+    
+    // Verificar se já está conectado
+    if (device.gatt.connected) {
+        log('Dispositivo já está conectado.', 'success');
+        gattServer = device.gatt;
+        document.getElementById('connection-status').textContent = 'Conectado (Existente)';
+        document.getElementById('device-id').textContent = `Nome: ${deviceName}`;
         enableControls(true);
-        
-        // Tentar encontrar o serviço AVRCP
         await findAVRCPService();
-        
-        log('Conexão estabelecida com sucesso!', 'success');
-    } catch (err) {
-        log(`Falha na conexão: ${err.message}`, 'error');
-        enableControls(false);
+        return;
+    }
+
+    // Tentar conectar com retry
+    let attempts = 0;
+    const maxAttempts = 3;
+    
+    while (attempts < maxAttempts) {
+        try {
+            log(`Tentativa de conexão ${attempts + 1}/${maxAttempts}...`);
+            gattServer = await device.gatt.connect({
+                // A opção 'direct' força a conexão direta, sem usar o cache
+                direct: true 
+            });
+            
+            document.getElementById('connection-status').textContent = 'Conectado';
+            document.getElementById('device-id').textContent = `Nome: ${deviceName}`;
+            
+            // Habilitar controles
+            enableControls(true);
+            
+            // Tentar encontrar o serviço AVRCP
+            await findAVRCPService();
+            
+            log('Conexão estabelecida com sucesso!', 'success');
+            return; // Sucesso, sair da função
+            
+        } catch (err) {
+            log(`Falha na conexão (Tentativa ${attempts + 1}): ${err.message}`, 'error');
+            attempts++;
+            
+            // Se for a última tentativa, exibir mensagem final
+            if (attempts === maxAttempts) {
+                log('Conexão falhou após 3 tentativas. Verifique se o dispositivo está pareado e desconectado de outros apps.', 'error');
+                enableControls(false);
+            } else {
+                // Aguardar 2 segundos antes de tentar novamente
+                await new Promise(resolve => setTimeout(resolve, 2000));
+            }
+        }
     }
 }
 
@@ -302,8 +336,6 @@ async function findAVRCPService() {
         });
 
         // Procurar por AVRCP (UUID comum)
-        // O UUID 0000110e-0000-1000-8000-00805f9b34fb é o AVRCP Target
-        // O UUID 0000110c-0000-1000-8000-00805f9b34fb é o AVRCP Controller
         let targetService = null;
         
         for (let service of services) {
@@ -332,7 +364,6 @@ async function findAVRCPService() {
             log('Serviço alvo definido para controle.', 'success');
         } else {
             log('Nenhum serviço AVRCP/Controle padrão encontrado. Você ainda pode tentar os botões, mas pode não funcionar.', 'warning');
-            // Mesmo sem encontrar, tentamos manter a referência nula e os botões vão dar erro amigável
             avrcpService = null; 
         }
     } catch (err) {
@@ -341,15 +372,6 @@ async function findAVRCPService() {
 }
 
 // --- Enviar Comandos AVRCP ---
-// Comandos AVRCP padrão (Vendor Specific ou Standard)
-// 0x44: Pausa
-// 0x45: Play
-// 0x41: Volume Up
-// 0x42: Volume Down
-// 0x03: Mute (Variável, às vezes é 0x43 ou 0x03)
-// 0x46: Next Track
-// 0x47: Previous Track
-
 async function sendAVRCPCommand(commandName, byteValue) {
     if (!avrcpService) {
         log('Serviço de controle não encontrado. Reconecte ao dispositivo.', 'error');
@@ -359,12 +381,10 @@ async function sendAVRCPCommand(commandName, byteValue) {
     log(`Enviando comando: ${commandName} (0x${byteValue.toString(16)})`);
     
     try {
-        // Encontrar a característica de escrita
         const chars = await avrcpService.getCharacteristics();
         let writeChar = null;
         
         for (let char of chars) {
-            // Procurar por característica que aceita escrita
             if (char.properties.write || char.properties.writeWithoutResponse) {
                 writeChar = char;
                 break;
@@ -372,11 +392,8 @@ async function sendAVRCPCommand(commandName, byteValue) {
         }
 
         if (writeChar) {
-            // Alguns dispositivos exigem um cabeçalho ou o comando puro
-            // Vamos tentar o comando puro primeiro
             const commandBuffer = new Uint8Array([byteValue]);
             
-            // writeValueWithoutResponse é mais rápido e não bloqueia
             if (writeChar.properties.writeWithoutResponse) {
                 await writeChar.writeValueWithoutResponse(commandBuffer);
             } else {
@@ -405,7 +422,7 @@ document.getElementById('btn-disconnect').addEventListener('click', async () => 
         gattServer.disconnect();
         enableControls(false);
         document.getElementById('connection-status').textContent = 'Desconectado';
-        document.getElementById('device-id').textContent = 'ID: N/A';
+        document.getElementById('device-id').textContent = 'Nome: N/A';
         log('Desconectado.', 'success');
     }
 });
@@ -419,18 +436,14 @@ function enableControls(enabled) {
 }
 
 // --- Auto-Disconnect em caso de erro de conexão ---
-// Precisamos adicionar o listener ao dispositivo selecionado
-// Como o device é selecionado dinamicamente, adicionamos aqui
-const originalConnectToDevice = connectToDevice;
-connectToDevice = async function(device) {
-    device.addEventListener('gattserverdisconnected', (event) => {
+if (selectedDevice) {
+    selectedDevice.addEventListener('gattserverdisconnected', (event) => {
         log('Servidor GATT desconectado.', 'warning');
         enableControls(false);
         document.getElementById('connection-status').textContent = 'Desconectado';
-        document.getElementById('device-id').textContent = 'ID: N/A';
+        document.getElementById('device-id').textContent = 'Nome: N/A';
     });
-    return originalConnectToDevice(device);
-};
+}
 </script>
 
 </body>
